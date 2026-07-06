@@ -9,7 +9,7 @@ namespace SGELProdAutomView {
 	using namespace System::Windows::Forms;
 	using namespace System::Data;
 	using namespace System::Drawing;
-	using namespace System::Threading;
+	using namespace System::Threading; // Para manejo de hilos (Thread)
 	using namespace SGELProdAutomModel;
 	using namespace SGELProdAutomController;
 
@@ -21,9 +21,7 @@ namespace SGELProdAutomView {
 	public:
 		frmMonitoreoTelemetria(void)
 		{
-			InitializeComponent();
-			// Inicializar variables de trabajo
-			InicializarFormulario();
+			InitializeComponent();			
 		}
 
 	protected:
@@ -50,14 +48,43 @@ namespace SGELProdAutomView {
 		// =====================================================================
 		// VARIABLES DE TRABAJO
 		// =====================================================================
+		/// <summary>
+		/// Controlador para acceder a la lógica de negocio y base de datos
+		/// </summary>
 		RobotController^ robotController;
+		
+		/// <summary>
+		/// Hilo secundario que ejecuta el monitoreo en background
+		/// </summary>
 		Thread^ hiloMonitoreo;
+		
+		/// <summary>
+		/// Bandera que indica si el monitoreo está activo
+		/// Se usa para controlar el ciclo de vida del hilo
+		/// </summary>
 		bool monitoreoActivo;
+		
+		/// <summary>
+		/// ID del robot que está siendo monitoreado actualmente
+		/// </summary>
 		int robotIdSeleccionado;
+		
+		/// <summary>
+		/// Segundos restantes para la próxima actualización automática
+		/// Se actualiza en cada ciclo del hilo
+		/// </summary>
 		int segundosProximoRefresh;
+		
+		/// <summary>
+		/// Fecha y hora de la última actualización exitosa
+		/// </summary>
 		DateTime ultimaActualizacion;
 
-
+		/// <summary>
+		/// Generador de números aleatorios para intervalos entre 3 y 10 segundos
+		/// Static para compartir entre todas las instancias
+		/// </summary>
+		static Random^ random = gcnew Random();
 
 
 	private: System::Windows::Forms::GroupBox^ grpSeleccion;
@@ -77,8 +104,7 @@ namespace SGELProdAutomView {
 	private: System::Windows::Forms::Label^ lblEstadoHilo;
 	private: System::Windows::Forms::Label^ lblProximoRefresh;
 
-		// Random para intervalos
-		static Random^ random = gcnew Random();
+		
 
 		#pragma region Windows Form Designer generated code
 		/// <summary>
@@ -311,19 +337,26 @@ namespace SGELProdAutomView {
 		}
 #pragma endregion
 	private: System::Void frmMonitoreoTelemetria_Load(System::Object^ sender, System::EventArgs^ e) {
-		
+		// Inicializar variables de trabajo
+		InicializarFormulario();
 	}
+	
+	/// <summary>
+	/// Evento Click del botón "Consulta manual"
+	/// Realiza una consulta única de telemetría y actualiza la grilla
+	/// </summary>
 	private: System::Void btnConsultaManual_Click(System::Object^ sender, System::EventArgs^ e) {
 		if (cmbUnidadRobotica->SelectedIndex == -1) {
 			MessageBox::Show("Seleccione un robot para consultar.", "Aviso",
 				MessageBoxButtons::OK, MessageBoxIcon::Information);
 			return;
 		}
-
+		// Obtener el ID del robot seleccionado
 		Object^ item = cmbUnidadRobotica->SelectedItem;
 		if (item != nullptr) {
 			String^ sRobotId = cmbUnidadRobotica->SelectedValue->ToString();
 			int robotId = Int32::Parse(sRobotId);
+			// Consultar telemetría
 			List<TelemetriaProduccion^>^ datos = ConsultarTelemetria(robotId);
 			if (datos != nullptr) {
 				ultimaActualizacion = DateTime::Now;
@@ -331,53 +364,87 @@ namespace SGELProdAutomView {
 			}
 		}
 	}
+
+/// <summary>
+/// Evento Click del botón "Iniciar monitoreo"
+/// Inicia el hilo secundario para monitoreo automático
+/// </summary>
 private: System::Void btnIniciarMonitoreo_Click(System::Object^ sender, System::EventArgs^ e) {
 	IniciarMonitoreo();
 }
+
+/// <summary>
+/// Evento Click del botón "Detener monitoreo"
+/// Detiene el hilo secundario de monitoreo
+/// </summary>
 private: System::Void btnDetenerMonitoreo_Click(System::Object^ sender, System::EventArgs^ e) {
 	DetenerMonitoreo();
 }
+
+/// <summary>
+/// Evento FormClosing del formulario
+/// Se ejecuta cuando el usuario cierra el formulario
+/// Asegura que el hilo se detenga correctamente
+/// </summary>
 private: System::Void frmMonitoreoTelemetria_FormClosing(System::Object^ sender, System::Windows::Forms::FormClosingEventArgs^ e) {
 	DetenerMonitoreo();
 }
 
 
-	   // =====================================================================
-		// INICIALIZACIÓN
-		// =====================================================================
+	// =====================================================================
+	// MÉTODOS DE INICIALIZACIÓN
+	// =====================================================================
+
+	/// <summary>
+	/// Inicializa las variables de trabajo y carga los datos iniciales
+	/// Se ejecuta en el constructor del formulario
+	/// </summary>
 	   void InicializarFormulario() {
+		   // 1. Crear el controlador
 		   robotController = gcnew RobotController();
-		   monitoreoActivo = false;
-		   hiloMonitoreo = nullptr;
-		   robotIdSeleccionado = 0;
-		   segundosProximoRefresh = 5;
+
+		   // 2. Inicializar variables de estado
+		   monitoreoActivo = false;           // Monitoreo desactivado al inicio
+		   hiloMonitoreo = nullptr;           // Sin hilo creado
+		   robotIdSeleccionado = 0;            // Sin robot seleccionado
+		   segundosProximoRefresh = 5;         // Valor inicial
 		   ultimaActualizacion = DateTime::Now;
 
-		   // Cargar robots en el ComboBox
+		   // 3. Cargar robots en el ComboBox
 		   CargarRobots();
+
+		   // 4. Actualizar la interfaz de usuario según el estado
 		   ActualizarEstadoUI();
 	   }
 
+	/// <summary>
+	/// Carga la lista de robots desde la base de datos
+	/// y los muestra en el ComboBox
+	/// </summary>
 	   void CargarRobots() {
 		   try {
-			   // Cargar datos iniciales si hay un robot seleccionado
-		//Paso 1: Listamos las Unidades Roboticas desde BD
-			   RobotController^ robotController = gcnew  RobotController();
+			   // Paso 1: Obtener todos los robots desde el controlador
+			   RobotController^ robotController = gcnew RobotController();
 			   List<UnidadRobotica^>^ listaUnidadRobotica = robotController->ObtenerTodosRobots();
-			   //Paso 2: Cargamos los tipos de robot en el ComboBox cmbTipoRobot, mostrando el nombre pero manteniendo el ID como valor
+
+			   // Paso 2: Crear una lista de pares (ID, Alias) para el ComboBox
 			   List<KeyValuePair<String^, String^>>^ items = gcnew List<KeyValuePair<String^, String^>>();
-			   for each (UnidadRobotica ^ obj in listaUnidadRobotica) {
-				   //Paso 3: Agregamos cada tipo de robot a la lista de items para el ComboBox, utilizando el ID como clave y el nombre como valor
+			   for each(UnidadRobotica ^ obj in listaUnidadRobotica) {
 				   int robotId = obj->getRobotId();
 				   String^ alias = obj->getAlias();
-				   // Agregar el tipo de robot a la lista de items para el ComboBox
+				   // Agregar a la lista: ID como clave, Alias como valor
 				   items->Add(KeyValuePair<String^, String^>(robotId.ToString(), alias));
 			   }
-			   // Configurar el ComboBox para mostrar el nombre pero mantener el ID como valor
+
+			   // Paso 3: Configurar el ComboBox
+			   // DisplayMember = "Value" muestra el Alias (nombre descriptivo)
+			   // ValueMember = "Key" mantiene el ID como valor interno
 			   cmbUnidadRobotica->DataSource = items;
-			   cmbUnidadRobotica->DisplayMember = "Value"; // muestra el nombre
-			   cmbUnidadRobotica->ValueMember = "Key";     // mantiene el ID como valor
-			   cmbUnidadRobotica->SelectedIndex = -1;      // opcional: sin selección inicial
+			   cmbUnidadRobotica->DisplayMember = "Value";
+			   cmbUnidadRobotica->ValueMember = "Key";
+			   cmbUnidadRobotica->SelectedIndex = -1;  // Sin selección inicial
+
+			   // Paso 4: Seleccionar el primer elemento por defecto si hay datos
 			   if (cmbUnidadRobotica->Items->Count > 0) {
 				   cmbUnidadRobotica->SelectedIndex = 0;
 			   }
@@ -388,45 +455,75 @@ private: System::Void frmMonitoreoTelemetria_FormClosing(System::Object^ sender,
 		   }
 	   }
 
-	   // =====================================================================
-		// MÉTODOS DE ACTUALIZACIÓN DE UI
-		// =====================================================================
+	// =====================================================================
+	// MÉTODOS DE ACTUALIZACIÓN DE UI (HILO PRINCIPAL)
+	// =====================================================================
+
+	/// <summary>
+	/// Actualiza el estado de los controles según si el monitoreo está activo
+	/// Habilita/Deshabilita botones según corresponda
+	/// </summary>
 	   void ActualizarEstadoUI() {
+		   // Determinar si hay un robot seleccionado
 		   bool hayRobotSeleccionado = (cmbUnidadRobotica->SelectedIndex != -1);
+
+		   // Configurar botones según el estado
+		   // Consulta manual: disponible si hay robot y el monitoreo está detenido
 		   btnConsultaManual->Enabled = hayRobotSeleccionado && !monitoreoActivo;
+
+		   // Iniciar monitoreo: disponible si hay robot y el monitoreo está detenido
 		   btnIniciarMonitoreo->Enabled = hayRobotSeleccionado && !monitoreoActivo;
+
+		   // Detener monitoreo: disponible solo si el monitoreo está activo
 		   btnDetenerMonitoreo->Enabled = monitoreoActivo;
+
+		   // ComboBox: habilitado solo cuando el monitoreo está detenido
 		   cmbUnidadRobotica->Enabled = !monitoreoActivo;
 
+		   // Actualizar texto y color del estado del hilo
 		   lblEstadoHilo->Text = monitoreoActivo ? "[-] ACTIVO" : "[X] DETENIDO";
 		   lblEstadoHilo->ForeColor = monitoreoActivo ? Color::Green : Color::Red;
 	   }
 
+	/// <summary>
+	/// Actualiza la información de estado en la interfaz
+	/// Muestra el total de registros, última actualización y próximo refresh
+	/// </summary>
+	/// <param name="totalRegistros">Número de registros mostrados</param>
 	   void ActualizarInformacionUI(int totalRegistros) {
 		   lblTotalRegistros->Text = String::Format("Total registros: {0}", totalRegistros);
 		   lblUltimaActualizacion->Text = String::Format("Última actualización: {0:HH:mm:ss}", ultimaActualizacion);
 		   lblProximoRefresh->Text = String::Format("Próxima actualización: {0}s", segundosProximoRefresh);
 	   }
 
-	   // =====================================================================
-		// MÉTODO SEGURO PARA ACTUALIZAR EL DataGridView DESDE EL HILO
-		// =====================================================================
+	// =====================================================================
+	// MÉTODO SEGURO PARA ACTUALIZAR EL DataGridView (THREAD-SAFE)
+	// =====================================================================
+
+	/// <summary>
+	/// Actualiza el DataGridView con los datos de telemetría de forma segura
+	/// Si se llama desde un hilo secundario, usa Invoke para delegar al hilo principal
+	/// </summary>
+	/// <param name="listaTelemetria">Lista de registros de telemetría</param>
 	   void ActualizarGrillaSeguro(List<TelemetriaProduccion^>^ listaTelemetria) {
-		   // Verificar si se necesita invocar desde el hilo principal
+		   // PASO 1: Verificar si estamos en el hilo principal
 		   if (this->InvokeRequired) {
-			   // Delegar al hilo principal usando Invoke
-			   Action<List<TelemetriaProduccion^>^>^ actualizar =
-				   gcnew Action<List<TelemetriaProduccion^>^>(this, &frmMonitoreoTelemetria::ActualizarGrillaSeguro);
+			   // ❌ Estamos en hilo secundario
+			   // ✅ Usar Invoke para delegar al hilo principal
+			   Action<List<TelemetriaProduccion^>^>^ actualizar = gcnew Action<List<TelemetriaProduccion^>^>(this, &frmMonitoreoTelemetria::ActualizarGrillaSeguro);
 			   this->Invoke(actualizar, listaTelemetria);
-			   return;
+			   return; // Salir, la actualización se hará en el hilo principal
 		   }
 
-		   // Esta parte se ejecuta en el hilo principal (UI Thread)
+		   // PASO 2: ✅ Estamos en el hilo principal
+		   // Es seguro actualizar los controles directamente
 		   try {
+			   // Limpiar filas existentes
 			   dgvTelemetria->Rows->Clear();
 
+			   // Agregar nuevas filas
 			   if (listaTelemetria != nullptr && listaTelemetria->Count > 0) {
-				   for each (TelemetriaProduccion ^ telemetria in listaTelemetria) {
+				   for each(TelemetriaProduccion ^ telemetria in listaTelemetria) {
 					   array<String^>^ fila = gcnew array<String^>(4);
 					   fila[0] = telemetria->getTelemetriaId().ToString();
 					   fila[1] = telemetria->getCodigoLote();
@@ -436,6 +533,7 @@ private: System::Void frmMonitoreoTelemetria_FormClosing(System::Object^ sender,
 				   }
 			   }
 
+			   // Actualizar información de estado
 			   ActualizarInformacionUI(listaTelemetria != nullptr ? listaTelemetria->Count : 0);
 		   }
 		   catch (Exception^ ex) {
@@ -443,69 +541,93 @@ private: System::Void frmMonitoreoTelemetria_FormClosing(System::Object^ sender,
 		   }
 	   }
 
-	   // =====================================================================
-	   // MÉTODO DE CONSULTA DE TELEMETRÍA (Thread-Safe)
-	   // =====================================================================
+	// =====================================================================
+	// MÉTODO DE CONSULTA DE TELEMETRÍA (Thread-Safe)
+	// =====================================================================
+	/// <summary>
+	/// Consulta la telemetría de un robot específico
+	/// Este método es Thread-Safe y puede ser llamado desde cualquier hilo
+	/// </summary>
+	/// <param name="robotId">ID del robot</param>
+	/// <returns>Lista de registros de telemetría</returns>
 	   List<TelemetriaProduccion^>^ ConsultarTelemetria(int robotId) {
 		   try {
+			   // Llamar al controlador para ejecutar el SP
 			   return robotController->ConsultarTelemetriaProduccion(robotId);
 		   }
 		   catch (Exception^ ex) {
 			   Console::WriteLine("Error en ConsultarTelemetria: " + ex->Message);
+			   // Retornar lista vacía en caso de error
 			   return gcnew List<TelemetriaProduccion^>();
 		   }
 	   }
 
-	   // =====================================================================
-	   // MÉTODO DEL HILO SECUNDARIO
-	   // =====================================================================
+	// =====================================================================
+	// MÉTODO DEL HILO SECUNDARIO (BACKGROUND THREAD)
+	// =====================================================================
+
+	/// <summary>
+	/// Método que ejecuta el hilo secundario de monitoreo
+	/// Ciclo infinito que consulta telemetría en intervalos aleatorios
+	/// </summary>
 	   void ThreadMonitoreo() {
-		   // Obtener el RobotId antes de iniciar el hilo
+		   // Capturar el RobotId antes de iniciar el bucle
 		   int robotIdLocal = robotIdSeleccionado;
 
+		   // Bucle principal del hilo
 		   while (monitoreoActivo) {
 			   try {
-				   // 1. Generar intervalo aleatorio entre 3 y 10 segundos
+				   // =============================================================
+				   // PASO 1: Generar intervalo aleatorio entre 3 y 10 segundos
+				   // =============================================================
 				   int intervalo = random->Next(3, 11);
 				   segundosProximoRefresh = intervalo;
 
-				   // 2. Actualizar la UI con el próximo intervalo
-				   //    SOLICITA al hilo principal que ejecute este método  
-				   /*
-				   * this->Invoke()
-				   * Método del formulario que ejecuta el delegado en el hilo principal (UI Thread). 
-				     Es el mecanismo seguro para actualizar controles desde hilos secundarios.
-
-					 gcnew Action(...)
-					 Crea un delegado (tipo Action) que encapsula un método. 
-					 Action es un delegado predefinido que no retorna valor y no recibe parámetros.
-
-					 &frmMonitoreoTelemetria::ActualizarProximoRefresh
-					 Es la dirección del método que se va a ejecutar. 
-					 Es un puntero a función miembro (member function pointer).
-				   */
+				   // =============================================================
+				   // PASO 2: Actualizar la UI con el próximo intervalo
+				   // Usando Invoke para que el hilo principal actualice el label
+				   // =============================================================
+				   // 🔑 EXPLICACIÓN DE this->Invoke:
+				   // - this: el formulario actual
+				   // - Invoke: método que ejecuta un delegado en el hilo principal
+				   // - gcnew Action: crea un delegado que apunta a ActualizarProximoRefresh
+				   // - &: obtiene la dirección del método
+				   // 
+				   // EFECTO: El hilo principal ejecutará ActualizarProximoRefresh()
+				   // y actualizará lblProximoRefresh con el texto "Próxima actualización: Xs"
+				   // =============================================================
 				   this->Invoke(gcnew Action(this, &frmMonitoreoTelemetria::ActualizarProximoRefresh));
 
-				   // 3. Esperar el intervalo (sin bloquear la UI)
+				   // =============================================================
+				   // PASO 3: Esperar el intervalo (sin bloquear la UI)
+				   // =============================================================
+				   // El hilo secundario duerme, la UI sigue respondiendo
 				   for (int i = 0; i < intervalo && monitoreoActivo; i++) {
-					   Thread::Sleep(1000);
+					   Thread::Sleep(1000);  // Dormir 1 segundo
 				   }
 
-				   // 4. Verificar si aún debe continuar
+				   // =============================================================
+				   // PASO 4: Verificar si aún debe continuar
+				   // =============================================================
 				   if (!monitoreoActivo) break;
 
-				   // 5. Consultar la telemetría
+				   // =============================================================
+				   // PASO 5: Consultar la telemetría en la base de datos
+				   // =============================================================
 				   List<TelemetriaProduccion^>^ datos = ConsultarTelemetria(robotIdLocal);
 
-				   // 6. Actualizar la grilla de forma segura
+				   // =============================================================
+				   // PASO 6: Actualizar la grilla de forma segura
+				   // =============================================================
 				   if (datos != nullptr) {
 					   ultimaActualizacion = DateTime::Now;
-					   ActualizarGrillaSeguro(datos);
+					   ActualizarGrillaSeguro(datos);  // Este método usa Invoke internamente
 				   }
 
-				   // 7. Actualizar estado en UI
+				   // =============================================================
+				   // PASO 7: Actualizar estado en UI
+				   // =============================================================
 				   this->Invoke(gcnew Action(this, &frmMonitoreoTelemetria::ActualizarEstadoHilo));
-
 			   }
 			   catch (ThreadAbortException^) {
 				   // Hilo abortado, salir limpiamente
@@ -518,29 +640,45 @@ private: System::Void frmMonitoreoTelemetria_FormClosing(System::Object^ sender,
 			   }
 		   }
 
-		   // Marcar que el hilo ha terminado
+		   // =============================================================
+		   // PASO 8: El hilo ha terminado
+		   // =============================================================
 		   monitoreoActivo = false;
 		   this->Invoke(gcnew Action(this, &frmMonitoreoTelemetria::ActualizarEstadoUI));
 	   }
 
-	   // =====================================================================
-	   // MÉTODOS AUXILIARES PARA INVOKE
-	   // =====================================================================
+	// =====================================================================
+	// MÉTODOS AUXILIARES PARA INVOKE
+	// =====================================================================
+	/// <summary>
+	/// Actualiza el label de próxima actualización en la UI
+	/// Este método se ejecuta en el hilo principal via Invoke
+	/// </summary>
 	   void ActualizarProximoRefresh() {
 		   lblProximoRefresh->Text = String::Format("Próxima actualización: {0}s", segundosProximoRefresh);
 	   }
 
+	/// <summary>
+	/// Actualiza el estado del hilo en la UI
+	/// Este método se ejecuta en el hilo principal via Invoke
+	/// </summary>
 	   void ActualizarEstadoHilo() {
 		   lblEstadoHilo->Text = "[-] ACTIVO";
 		   lblEstadoHilo->ForeColor = Color::Green;
 	   }
 
-	   // =====================================================================
-	   // MÉTODOS DE CONTROL DEL MONITOREO
-	   // =====================================================================
+	// =====================================================================
+	// MÉTODOS DE CONTROL DEL MONITOREO
+	// =====================================================================
+	/// <summary>
+	/// Inicia el monitoreo automático
+	/// Crea y lanza el hilo secundario
+	/// </summary>
 	   void IniciarMonitoreo() {
+		   // Verificar que el monitoreo no esté ya activo
 		   if (monitoreoActivo) return;
 
+		   // Verificar que se haya seleccionado un robot
 		   if (cmbUnidadRobotica->SelectedIndex == -1) {
 			   MessageBox::Show("Seleccione un robot para monitorear.", "Aviso",
 				   MessageBoxButtons::OK, MessageBoxIcon::Information);
@@ -555,47 +693,74 @@ private: System::Void frmMonitoreoTelemetria_FormClosing(System::Object^ sender,
 		   String^ sRobotId = cmbUnidadRobotica->SelectedValue->ToString();
 		   robotIdSeleccionado = Int32::Parse(sRobotId);
 
+		   // =============================================================
+		   // PASO 1: Activar el monitoreo y actualizar la UI
+		   // =============================================================
 		   monitoreoActivo = true;
 		   ActualizarEstadoUI();
 
-		   // Crear y lanzar el hilo secundario
+		   // =============================================================
+		   // PASO 2: Crear y lanzar el hilo secundario
+		   // =============================================================
+		   // ThreadStart: delegado que apunta al método que ejecutará el hilo
+		   // IsBackground = true: el hilo termina cuando la app se cierra
+		   // =============================================================
 		   hiloMonitoreo = gcnew Thread(gcnew ThreadStart(this, &frmMonitoreoTelemetria::ThreadMonitoreo));
-		   hiloMonitoreo->IsBackground = true;  // Permite que termine al cerrar la app
+		   hiloMonitoreo->IsBackground = true;
 		   hiloMonitoreo->Start();
 
-		   // Consulta inicial inmediata
+		   // =============================================================
+		   // PASO 3: Consulta inicial inmediata
+		   // =============================================================
 		   List<TelemetriaProduccion^>^ datosIniciales = ConsultarTelemetria(robotIdSeleccionado);
 		   if (datosIniciales != nullptr) {
 			   ultimaActualizacion = DateTime::Now;
 			   ActualizarGrillaSeguro(datosIniciales);
 		   }
 
-		   // Mostrar mensaje de inicio
+		   // =============================================================
+		   // PASO 4: Mostrar mensaje de confirmación
+		   // =============================================================
 		   MessageBox::Show(String::Format("Monitoreo iniciado para Robot ID {0}", robotIdSeleccionado),
 			   "Monitoreo Concurrente", MessageBoxButtons::OK, MessageBoxIcon::Information);
 	   }
 
+	/// <summary>
+	/// Detiene el monitoreo automático
+	/// Aborta el hilo secundario y actualiza la UI
+	/// </summary>
 	   void DetenerMonitoreo() {
+		   // Verificar que el monitoreo esté activo
 		   if (!monitoreoActivo) return;
 
+		   // =============================================================
+		   // PASO 1: Desactivar la bandera de monitoreo
+		   // =============================================================
 		   monitoreoActivo = false;
 
-		   // Esperar que el hilo termine (con timeout)
+		   // =============================================================
+		   // PASO 2: Abortar el hilo si está vivo
+		   // =============================================================
 		   if (hiloMonitoreo != nullptr && hiloMonitoreo->IsAlive) {
-			   // Intentar abortar el hilo si no termina
 			   try {
-				   hiloMonitoreo->Abort();
+				   hiloMonitoreo->Abort();  // Solicitar la terminación del hilo
 			   }
 			   catch (ThreadAbortException^) {
-				   // Esperar que el hilo termine
+				   // El hilo está siendo abortado, esperar
 				   Thread::Sleep(100);
 			   }
 			   hiloMonitoreo = nullptr;
 		   }
 
+		   // =============================================================
+		   // PASO 3: Actualizar la interfaz de usuario
+		   // =============================================================
 		   ActualizarEstadoUI();
 		   lblProximoRefresh->Text = "Próxima actualización: -";
 
+		   // =============================================================
+		   // PASO 4: Mostrar mensaje de confirmación
+		   // =============================================================
 		   MessageBox::Show("Monitoreo detenido.", "Monitoreo Concurrente",
 			   MessageBoxButtons::OK, MessageBoxIcon::Information);
 	   }
